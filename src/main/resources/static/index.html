@@ -1,0 +1,261 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>AI Voice Interviewer</title>
+<style>
+  :root { --bg:#0f1420; --card:#181f30; --line:#27314a; --txt:#e8ecf5; --mut:#8b97b3; --acc:#6c8cff; --ok:#3ecf8e; --warn:#f5b13d; --bad:#ef5b5b; }
+  * { box-sizing:border-box; }
+  body { margin:0; font-family:system-ui,-apple-system,Segoe UI,Roboto,sans-serif; background:var(--bg); color:var(--txt); line-height:1.5; }
+  main { max-width:860px; margin:0 auto; padding:28px 18px 60px; }
+  h1 { font-size:26px; margin:0 0 4px; } h2 { font-size:18px; margin:0 0 12px; }
+  .sub { color:var(--mut); margin-bottom:22px; }
+  .card { background:var(--card); border:1px solid var(--line); border-radius:14px; padding:20px; margin-bottom:16px; }
+  label { display:block; font-size:13px; color:var(--mut); margin:12px 0 4px; }
+  input,select,textarea { width:100%; padding:10px 12px; background:#10162a; color:var(--txt); border:1px solid var(--line); border-radius:9px; font:inherit; }
+  textarea { resize:vertical; min-height:70px; }
+  .row { display:flex; gap:12px; } .row > * { flex:1; }
+  button { background:var(--acc); color:#fff; border:0; border-radius:9px; padding:11px 18px; font:inherit; font-weight:600; cursor:pointer; }
+  button.sec { background:#26304b; } button.danger { background:var(--bad); }
+  button:disabled { opacity:.5; cursor:not-allowed; }
+  .hidden { display:none !important; }
+  .badge { display:inline-block; font-size:12px; padding:2px 9px; border-radius:99px; background:#26304b; color:var(--mut); }
+  .badge.demo { background:#4a3a14; color:var(--warn); }
+  /* call screen */
+  .call { text-align:center; }
+  .orb { width:120px; height:120px; border-radius:50%; margin:10px auto 16px; background:radial-gradient(circle at 35% 30%, #9db2ff, #4a63d6); box-shadow:0 0 0 0 rgba(108,140,255,.5); transition:.2s; }
+  .orb.speaking { animation:pulse 1.2s infinite; }
+  .orb.listening { background:radial-gradient(circle at 35% 30%, #7ff0bd, #1f9d68); animation:pulse 1.6s infinite; }
+  .orb.thinking { background:radial-gradient(circle at 35% 30%, #ffd98a, #c58a1c); }
+  @keyframes pulse { 0%{box-shadow:0 0 0 0 rgba(108,140,255,.45)} 70%{box-shadow:0 0 0 28px rgba(108,140,255,0)} 100%{box-shadow:0 0 0 0 rgba(108,140,255,0)} }
+  .state { font-weight:600; margin-bottom:4px; } .progress { color:var(--mut); font-size:13px; }
+  .bubble { text-align:left; background:#10162a; border:1px solid var(--line); border-radius:12px; padding:12px 14px; margin-top:14px; min-height:54px; }
+  .bubble .who { font-size:11px; text-transform:uppercase; letter-spacing:.06em; color:var(--mut); margin-bottom:2px; }
+  .controls { display:flex; gap:10px; justify-content:center; margin-top:16px; flex-wrap:wrap; }
+  /* report */
+  .score { font-size:46px; font-weight:800; } .verdict { font-weight:700; }
+  .q { border-top:1px solid var(--line); padding-top:14px; margin-top:14px; }
+  .pill { font-size:12px; font-weight:700; padding:2px 10px; border-radius:99px; }
+  .s-hi { background:#12392b; color:var(--ok); } .s-mid { background:#40330f; color:var(--warn); } .s-lo { background:#431a1a; color:var(--bad); }
+  details { background:#10162a; border:1px solid var(--line); border-radius:10px; padding:10px 14px; margin-top:10px; }
+  summary { cursor:pointer; font-weight:600; color:var(--acc); }
+  ul { margin:6px 0 0 18px; padding:0; } .mut { color:var(--mut); } .err { color:var(--bad); margin-top:10px; }
+  .missed li { color:var(--warn); }
+</style>
+</head>
+<body>
+<main>
+  <h1>🎙️ AI Voice Interviewer</h1>
+  <div class="sub">Upload your resume, get interviewed by voice, then receive feedback and a model answer key. <span id="mode" class="badge"></span></div>
+
+  <!-- SETUP -->
+  <section id="setup" class="card">
+    <h2>1. Set up your interview</h2>
+    <label>Resume / CV (PDF, DOCX or TXT)</label>
+    <input type="file" id="resume" accept=".pdf,.docx,.txt,.md">
+    <div class="row">
+      <div><label>Target role</label><input id="role" value="Java Backend Developer"></div>
+      <div><label>Difficulty</label>
+        <select id="difficulty"><option>Beginner</option><option selected>Intermediate</option><option>Advanced</option></select></div>
+      <div><label>Questions</label><input id="count" type="number" min="3" max="12" value="6"></div>
+    </div>
+    <p class="mut" id="voiceSupport"></p>
+    <button id="startBtn">Start interview call</button>
+    <div id="setupErr" class="err"></div>
+  </section>
+
+  <!-- CALL -->
+  <section id="call" class="card call hidden">
+    <div id="orb" class="orb"></div>
+    <div id="state" class="state">Connecting…</div>
+    <div id="progress" class="progress"></div>
+    <div class="bubble"><div class="who">Interviewer</div><div id="aiText"></div></div>
+    <div class="bubble"><div class="who">You</div><div id="meText" class="mut">Your answer will appear here…</div></div>
+    <textarea id="typed" class="hidden" placeholder="Type your answer here…" style="margin-top:12px"></textarea>
+    <div class="controls">
+      <button id="micBtn" class="sec">🎤 Start answering</button>
+      <button id="doneBtn" disabled>✅ Done — submit answer</button>
+      <button id="replayBtn" class="sec">🔁 Repeat question</button>
+      <button id="endBtn" class="danger">End interview</button>
+    </div>
+    <div id="callErr" class="err"></div>
+  </section>
+
+  <!-- REPORT -->
+  <section id="report" class="hidden"></section>
+</main>
+
+<script>
+const $ = id => document.getElementById(id);
+const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
+const synth = window.speechSynthesis;
+let sid = null, total = 0, idx = 0, rec = null, listening = false, finalText = '', interim = '', silenceTimer = null, busy = false, lastQuestion = '', ended = false;
+
+fetch('/api/status').then(r => r.json()).then(s => {
+  $('mode').textContent = s.aiEnabled ? 'AI mode' : 'DEMO mode (no API key)';
+  if (!s.aiEnabled) $('mode').classList.add('demo');
+});
+$('voiceSupport').textContent = SR && synth
+  ? '✅ Your browser supports voice. Allow microphone access when asked.'
+  : '⚠️ Speech recognition isn\'t supported in this browser (use Chrome or Edge for voice). You can still type answers; questions will be read aloud if possible.';
+
+function setState(s, cls) { $('state').textContent = s; $('orb').className = 'orb ' + (cls || ''); }
+
+/* ------------------------------------------------------------ speaking */
+function speak(text) {
+  return new Promise(resolve => {
+    $('aiText').textContent = text;
+    if (!synth) return resolve();
+    synth.cancel();
+    const u = new SpeechSynthesisUtterance(text);
+    u.rate = 1.0; u.lang = 'en-US';
+    const voices = synth.getVoices();
+    const v = voices.find(v => /en[-_](US|GB|IN)/i.test(v.lang) && /natural|google|samantha|aria/i.test(v.name)) || voices.find(v => /^en/i.test(v.lang));
+    if (v) u.voice = v;
+    u.onend = u.onerror = () => resolve();
+    setState('Interviewer is speaking…', 'speaking');
+    synth.speak(u);
+  });
+}
+
+/* ----------------------------------------------------------- listening */
+function startListening() {
+  if (ended) return;
+  finalText = ''; interim = ''; $('meText').textContent = '…listening'; $('meText').classList.add('mut');
+  $('doneBtn').disabled = false; $('micBtn').textContent = '⏸ Pause mic';
+  if (!SR) { $('typed').classList.remove('hidden'); setState('Your turn — type your answer', ''); $('typed').focus(); return; }
+  rec = new SR(); rec.lang = 'en-US'; rec.continuous = true; rec.interimResults = true;
+  rec.onresult = e => {
+    interim = '';
+    for (let i = e.resultIndex; i < e.results.length; i++) {
+      const t = e.results[i][0].transcript;
+      if (e.results[i].isFinal) finalText += t + ' '; else interim += t;
+    }
+    $('meText').textContent = (finalText + interim).trim() || '…listening'; $('meText').classList.remove('mut');
+    clearTimeout(silenceTimer);
+    // auto-submit after 4s of silence once the candidate has said something
+    silenceTimer = setTimeout(() => { if ((finalText + interim).trim()) submitAnswer(); }, 4000);
+  };
+  rec.onerror = e => {
+    if (e.error === 'not-allowed' || e.error === 'service-not-allowed') {
+      $('callErr').textContent = 'Microphone blocked. Allow mic access, or type your answer below.';
+      $('typed').classList.remove('hidden'); stopListening();
+    }
+  };
+  rec.onend = () => { if (listening && !busy) { try { rec.start(); } catch (_) {} } };  // keep alive
+  listening = true;
+  try { rec.start(); } catch (_) {}
+  $('typed').classList.remove('hidden');
+  setState('Listening… speak your answer', 'listening');
+}
+function stopListening() {
+  listening = false; clearTimeout(silenceTimer);
+  if (rec) { rec.onend = null; try { rec.stop(); } catch (_) {} }
+  $('micBtn').textContent = '🎤 Start answering';
+}
+
+/* ------------------------------------------------------------- flow */
+async function submitAnswer() {
+  if (busy || ended) return;
+  const spoken = (finalText + ' ' + interim).trim();
+  const answer = [spoken, $('typed').value.trim()].filter(Boolean).join(' ');
+  busy = true; stopListening(); $('doneBtn').disabled = true;
+  setState('Thinking…', 'thinking');
+  try {
+    const r = await api(`/api/interviews/${sid}/answer`, { method: 'POST', headers: {'Content-Type':'application/json'}, body: JSON.stringify({ answer }) });
+    $('typed').value = '';
+    if (r.done) { await speak(r.message); return loadReport(); }
+    idx = r.index; lastQuestion = r.message;
+    $('progress').textContent = `Question ${idx + 1} of ${total}`;
+    busy = false;
+    await speak(r.message);
+    startListening();
+  } catch (e) { $('callErr').textContent = e.message; busy = false; $('doneBtn').disabled = false; }
+}
+
+async function api(url, opts) {
+  const res = await fetch(url, opts);
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(data.error || res.statusText);
+  return data;
+}
+
+$('startBtn').onclick = async () => {
+  const f = $('resume').files[0];
+  $('setupErr').textContent = '';
+  if (!f) { $('setupErr').textContent = 'Please choose a resume file.'; return; }
+  const fd = new FormData();
+  fd.append('resume', f); fd.append('role', $('role').value); fd.append('difficulty', $('difficulty').value); fd.append('questions', $('count').value);
+  $('startBtn').disabled = true; $('startBtn').textContent = 'Reading resume & preparing questions…';
+  try {
+    // unlock audio on user gesture
+    if (synth) synth.speak(new SpeechSynthesisUtterance(''));
+    const r = await api('/api/interviews', { method: 'POST', body: fd });
+    sid = r.sessionId; total = r.totalQuestions; idx = 0; ended = false; lastQuestion = r.message;
+    $('setup').classList.add('hidden'); $('call').classList.remove('hidden');
+    $('progress').textContent = `Question 1 of ${total}`;
+    await speak(r.message);
+    startListening();
+  } catch (e) {
+    $('setupErr').textContent = e.message;
+    $('startBtn').disabled = false; $('startBtn').textContent = 'Start interview call';
+  }
+};
+$('doneBtn').onclick = submitAnswer;
+$('micBtn').onclick = () => listening ? stopListening() : startListening();
+$('replayBtn').onclick = async () => { stopListening(); await speak(lastQuestion); startListening(); };
+$('endBtn').onclick = async () => {
+  if (!confirm('End now? Unanswered questions will be marked as not answered.')) return;
+  ended = true; stopListening(); if (synth) synth.cancel();
+  setState('Finishing…', 'thinking');
+  // answer remaining questions as skipped so the report can be generated
+  try {
+    let done = false;
+    while (!done) { const r = await api(`/api/interviews/${sid}/answer`, { method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({ answer: busy ? '' : (finalText + ' ' + interim + ' ' + $('typed').value).trim() }) }); done = r.done; finalText = interim = ''; $('typed').value=''; }
+  } catch (e) { $('callErr').textContent = e.message; return; }
+  loadReport();
+};
+
+/* ---------------------------------------------------------- report */
+const esc = s => String(s ?? '').replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+const li = a => (a || []).map(x => `<li>${esc(x)}</li>`).join('');
+async function loadReport() {
+  if (synth) synth.cancel();
+  setState('Generating your feedback…', 'thinking'); $('doneBtn').disabled = true;
+  try {
+    const r = await api(`/api/interviews/${sid}/report`);
+    $('call').classList.add('hidden');
+    const el = $('report'); el.classList.remove('hidden');
+    const cls = s => s >= 7 ? 's-hi' : s >= 4 ? 's-mid' : 's-lo';
+    el.innerHTML = `
+      <div class="card">
+        <div class="mut">Overall score</div>
+        <div class="score">${r.overallScore}<span class="mut" style="font-size:20px">/100</span></div>
+        <div class="verdict">${esc(r.verdict)}</div>
+        <p>${esc(r.summary)}</p>
+        <div class="row"><div><h2>💪 Strengths</h2><ul>${li(r.strengths)}</ul></div>
+        <div><h2>🎯 Areas to improve</h2><ul>${li(r.improvements)}</ul></div></div>
+      </div>
+      <div class="card"><h2>Question-by-question feedback &amp; answer key</h2>
+        ${r.questions.map(q => `
+          <div class="q">
+            <div><strong>Q${q.number}.</strong> ${esc(q.question)} <span class="pill ${cls(q.score)}">${q.score}/10</span></div>
+            <p class="mut"><em>Your answer:</em> ${esc(q.candidateAnswer)}</p>
+            <p><strong>Feedback:</strong> ${esc(q.feedback)}</p>
+            ${q.missed && q.missed.length ? `<div><strong>Missed points</strong><ul class="missed">${li(q.missed)}</ul></div>` : ''}
+            <details><summary>Show answer key</summary>
+              <p>${esc(q.answerKey)}</p>
+              <strong>Key points</strong><ul>${li(q.keyPoints)}</ul>
+            </details>
+          </div>`).join('')}
+      </div>
+      <button onclick="location.reload()">Start a new interview</button>
+      <button class="sec" onclick="window.print()">Print / save as PDF</button>`;
+    window.scrollTo(0, 0);
+  } catch (e) { $('callErr').textContent = e.message; }
+}
+if (synth) synth.onvoiceschanged = () => {};
+</script>
+</body>
+</html>
