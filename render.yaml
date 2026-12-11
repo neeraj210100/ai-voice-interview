@@ -1,0 +1,9 @@
+services:
+  - type: web
+    name: ai-interviewer
+    runtime: docker
+    plan: free
+    healthCheckPath: /api/status
+    envVars:
+      - key: ANTHROPIC_API_KEY
+        sync: false
