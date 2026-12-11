@@ -41,6 +41,8 @@
   details { background:#10162a; border:1px solid var(--line); border-radius:10px; padding:10px 14px; margin-top:10px; }
   summary { cursor:pointer; font-weight:600; color:var(--acc); }
   ul { margin:6px 0 0 18px; padding:0; } .mut { color:var(--mut); } .err { color:var(--bad); margin-top:10px; }
+  .chips { margin:6px 0; } .chip { display:inline-block; font-size:12px; margin:2px; padding:2px 10px; border-radius:99px; background:#1e2a4d; color:#9db2ff; }
+  .tag { font-size:11px; color:var(--mut); text-transform:uppercase; letter-spacing:.05em; }
   .missed li { color:var(--warn); }
 </style>
 </head>
@@ -69,6 +71,7 @@
   <section id="call" class="card call hidden">
     <div id="orb" class="orb"></div>
     <div id="state" class="state">Connecting…</div>
+    <div id="stack" class="chips"></div>
     <div id="progress" class="progress"></div>
     <div class="bubble"><div class="who">Interviewer</div><div id="aiText"></div></div>
     <div class="bubble"><div class="who">You</div><div id="meText" class="mut">Your answer will appear here…</div></div>
@@ -167,7 +170,7 @@ async function submitAnswer() {
     $('typed').value = '';
     if (r.done) { await speak(r.message); return loadReport(); }
     idx = r.index; lastQuestion = r.message;
-    $('progress').textContent = `Question ${idx + 1} of ${total}`;
+    $('progress').textContent = `Question ${idx + 1} of ${total}` + (r.followUp ? ' · follow-up' : '');
     busy = false;
     await speak(r.message);
     startListening();
@@ -192,7 +195,7 @@ $('startBtn').onclick = async () => {
     // unlock audio on user gesture
     if (synth) synth.speak(new SpeechSynthesisUtterance(''));
     const r = await api('/api/interviews', { method: 'POST', body: fd });
-    sid = r.sessionId; total = r.totalQuestions; idx = 0; ended = false; lastQuestion = r.message;
+    sid = r.sessionId; total = r.totalQuestions; idx = 0; $('stack').innerHTML = (r.techStack||[]).map(t => `<span class="chip">${esc(t)}</span>`).join(''); ended = false; lastQuestion = r.message;
     $('setup').classList.add('hidden'); $('call').classList.remove('hidden');
     $('progress').textContent = `Question 1 of ${total}`;
     await speak(r.message);
@@ -240,8 +243,10 @@ async function loadReport() {
       <div class="card"><h2>Question-by-question feedback &amp; answer key</h2>
         ${r.questions.map(q => `
           <div class="q">
+            <div class="tag">${esc(q.round||'')} · ${esc(q.skill||'')}</div>
             <div><strong>Q${q.number}.</strong> ${esc(q.question)} <span class="pill ${cls(q.score)}">${q.score}/10</span></div>
             <p class="mut"><em>Your answer:</em> ${esc(q.candidateAnswer)}</p>
+            ${q.followUpQuestion ? `<p><strong>Follow-up:</strong> ${esc(q.followUpQuestion)}</p><p class="mut"><em>Your answer:</em> ${esc(q.followUpAnswer)}</p>` : ''}
             <p><strong>Feedback:</strong> ${esc(q.feedback)}</p>
             ${q.missed && q.missed.length ? `<div><strong>Missed points</strong><ul class="missed">${li(q.missed)}</ul></div>` : ''}
             <details><summary>Show answer key</summary>

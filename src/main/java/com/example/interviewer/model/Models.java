@@ -10,6 +10,9 @@ public final class Models {
     public static class Question {
         public String question;
         public String topic;
+        public String round;            // e.g. "Core Tech", "Project Deep-Dive", "Scenario"
+        public String skill;            // tech from the resume this question targets
+        public String followUp;         // live probing question (may be null)
         public String idealAnswer;
         public List<String> keyPoints = new ArrayList<>();
     }
@@ -17,6 +20,11 @@ public final class Models {
     public static class Turn {
         public Question question;
         public String candidateAnswer;
+        public String followUpQuestion; // set once the follow-up has been asked
+        public String followUpAnswer;
+        public boolean complete() {
+            return candidateAnswer != null && (followUpQuestion == null || followUpAnswer != null);
+        }
     }
 
     public static class Session {
@@ -25,17 +33,23 @@ public final class Models {
         public String difficulty;
         public String resumeText;
         public String candidateName = "Candidate";
+        public String experienceLevel = "";
+        public List<String> techStack = new ArrayList<>();
         public List<Question> plan = new ArrayList<>();
         public List<Turn> turns = new ArrayList<>();
         public Report report;
-        public boolean finished() { return turns.size() >= plan.size() && plan.size() > 0
-                && turns.get(turns.size() - 1).candidateAnswer != null; }
+        public boolean finished() { return !plan.isEmpty() && turns.size() >= plan.size()
+                && turns.get(turns.size() - 1).complete(); }
     }
 
     public static class QuestionResult {
         public int number;
+        public String round;
+        public String skill;
         public String question;
         public String candidateAnswer;
+        public String followUpQuestion;
+        public String followUpAnswer;
         public int score;               // 0-10
         public String feedback;
         public String answerKey;        // ideal answer
@@ -53,7 +67,7 @@ public final class Models {
     }
 
     // ---- API payloads ----
-    public record StartResponse(String sessionId, int totalQuestions, int index, String message) {}
+    public record StartResponse(String sessionId, int totalQuestions, int index, String message, List<String> techStack) {}
     public record AnswerRequest(String answer) {}
-    public record AnswerResponse(boolean done, int index, int totalQuestions, String message) {}
+    public record AnswerResponse(boolean done, boolean followUp, int index, int totalQuestions, String message) {}
 }
