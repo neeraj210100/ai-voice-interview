@@ -24,16 +24,22 @@ public class InterviewController {
     }
 
     @GetMapping("/status")
-    public Map<String, Object> status() { return Map.of("aiEnabled", service.aiEnabled()); }
+    public Map<String, Object> status() {
+        return Map.of("aiEnabled", service.aiEnabled(), "aiProvider", service.aiProvider());
+    }
 
     @PostMapping(value = "/interviews", consumes = "multipart/form-data")
-    public StartResponse start(@RequestParam("resume") MultipartFile resume,
-                               @RequestParam(defaultValue = "Software Engineer") String role,
-                               @RequestParam(defaultValue = "Intermediate") String difficulty,
-                               @RequestParam(defaultValue = "6") int questions) throws Exception {
+    public CreateResponse start(@RequestParam("resume") MultipartFile resume,
+                                @RequestParam(defaultValue = "Software Engineer") String role,
+                                @RequestParam(defaultValue = "Intermediate") String difficulty,
+                                @RequestParam(defaultValue = "6") int questions) throws Exception {
         String text = parser.parse(resume);
-        return service.start(text, role, difficulty, questions);
+        return new CreateResponse(service.create(text, role, difficulty, questions));
     }
+
+    /** Polled by the browser while the interview is being prepared (resume analysis, web research, planning). */
+    @GetMapping("/interviews/{id}/prepare")
+    public PrepareStatus prepare(@PathVariable String id) { return service.prepareStatus(id); }
 
     @PostMapping("/interviews/{id}/answer")
     public AnswerResponse answer(@PathVariable String id, @RequestBody AnswerRequest req) {

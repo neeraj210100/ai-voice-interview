@@ -2,70 +2,38 @@ package com.example.interviewer.service;
 
 import com.example.interviewer.model.Models.*;
 import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import jakarta.annotation.PreDestroy;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Service;
 
 import java.util.*;
-import java.util.concurrent.ConcurrentHashMap;
-import java.util.regex.Matcher;
-import java.util.regex.Pattern;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.stream.Collectors;
 
 @Service
 public class InterviewService {
 
     private static final Logger log = LoggerFactory.getLogger(InterviewService.class);
-    private final Map<String, Session> sessions = new ConcurrentHashMap<>(); // in-memory only
-    private final ClaudeClient claude;
-    private static final List<SkillPattern> SKILL_PATTERNS = List.of(
-            new SkillPattern("Spring Boot", Pattern.compile("(?i)\\bSpring\\s*Boot\\b")),
-            new SkillPattern("JavaScript", Pattern.compile("(?i)\\bJavaScript\\b")),
-            new SkillPattern("TypeScript", Pattern.compile("(?i)\\bTypeScript\\b")),
-            new SkillPattern("LangChain", Pattern.compile("(?i)\\bLangChain\\b")),
-            new SkillPattern("LlamaIndex", Pattern.compile("(?i)\\bLlamaIndex\\b")),
-            new SkillPattern("OpenAI", Pattern.compile("(?i)\\bOpenAI\\b")),
-            new SkillPattern("Anthropic", Pattern.compile("(?i)\\bAnthropic\\b")),
-            new SkillPattern("PyTorch", Pattern.compile("(?i)\\bPyTorch\\b")),
-            new SkillPattern("TensorFlow", Pattern.compile("(?i)\\bTensorFlow\\b")),
-            new SkillPattern("RAG", Pattern.compile("(?i)\\bRAG\\b")),
-            new SkillPattern("LLM", Pattern.compile("(?i)\\bLLMs?\\b")),
-            new SkillPattern("Node.js", Pattern.compile("(?i)\\bNode(?:\\.js|JS)?\\b")),
-            new SkillPattern("PostgreSQL", Pattern.compile("(?i)\\bPostgreSQL\\b")),
-            new SkillPattern("MongoDB", Pattern.compile("(?i)\\bMongoDB\\b")),
-            new SkillPattern("Kubernetes", Pattern.compile("(?i)\\bKubernetes\\b|\\bK8s\\b")),
-            new SkillPattern(".NET", Pattern.compile("(?i)\\.NET\\b")),
-            new SkillPattern("C++", Pattern.compile("(?i)(?<![A-Za-z0-9])C\\+\\+(?![A-Za-z0-9])")),
-            new SkillPattern("C#", Pattern.compile("(?i)(?<![A-Za-z0-9])C#(?![A-Za-z0-9])")),
-            new SkillPattern("Spring", Pattern.compile("(?i)\\bSpring\\b(?!\\s*Boot)")),
-            new SkillPattern("Java", Pattern.compile("(?i)(?<![A-Za-z0-9])Java(?![A-Za-z0-9])")),
-            new SkillPattern("Python", Pattern.compile("(?i)\\bPython\\b")),
-            new SkillPattern("React", Pattern.compile("(?i)\\bReact\\b")),
-            new SkillPattern("Angular", Pattern.compile("(?i)\\bAngular\\b")),
-            new SkillPattern("Vue", Pattern.compile("(?i)\\bVue(?:\\.js)?\\b")),
-            new SkillPattern("Kafka", Pattern.compile("(?i)\\bKafka\\b")),
-            new SkillPattern("Redis", Pattern.compile("(?i)\\bRedis\\b")),
-            new SkillPattern("MySQL", Pattern.compile("(?i)\\bMySQL\\b")),
-            new SkillPattern("SQL", Pattern.compile("(?i)\\bSQL\\b")),
-            new SkillPattern("AWS", Pattern.compile("(?i)\\bAWS\\b|Amazon Web Services")),
-            new SkillPattern("Azure", Pattern.compile("(?i)\\bAzure\\b")),
-            new SkillPattern("Google Cloud", Pattern.compile("(?i)\\b(?:GCP|Google Cloud)\\b")),
-            new SkillPattern("Docker", Pattern.compile("(?i)\\bDocker\\b")),
-            new SkillPattern("Terraform", Pattern.compile("(?i)\\bTerraform\\b")),
-            new SkillPattern("Go", Pattern.compile("\\b(?:Go|Golang)\\b")),
-            new SkillPattern("Rust", Pattern.compile("(?i)\\bRust\\b")),
-            new SkillPattern("Ruby", Pattern.compile("(?i)\\bRuby\\b")),
-            new SkillPattern("PHP", Pattern.compile("(?i)\\bPHP\\b")),
-            new SkillPattern("GraphQL", Pattern.compile("(?i)\\bGraphQL\\b")),
-            new SkillPattern("Elasticsearch", Pattern.compile("(?i)\\bElasticsearch\\b")),
-            new SkillPattern("Django", Pattern.compile("(?i)\\bDjango\\b")),
-            new SkillPattern("FastAPI", Pattern.compile("(?i)\\bFastAPI\\b")),
-            new SkillPattern("Flask", Pattern.compile("(?i)\\bFlask\\b")),
-            new SkillPattern("Microservices", Pattern.compile("(?i)\\bMicroservices?\\b"))
-    );
+    private final Map<String, Session> sessions = new java.util.concurrent.ConcurrentHashMap<>(); // in-memory only
+    private final ExecutorService pool = Executors.newFixedThreadPool(4);
+    private final AiProviderRouter ai;
+    private final QuestionResearchService research;
+    private final ObjectMapper mapper;
 
-    public InterviewService(ClaudeClient claude) { this.claude = claude; }
+    public InterviewService(AiProviderRouter ai, QuestionResearchService research, ObjectMapper mapper) {
+        this.ai = ai;
+        this.research = research;
+        this.mapper = mapper;
+    }
 
-    public boolean aiEnabled() { return claude.enabled(); }
+    @PreDestroy
+    void shutdown() { pool.shutdownNow(); }
+
+    public boolean aiEnabled() { return ai.enabled(); }
+    public String aiProvider() { return ai.displayName(); }
 
     public Session get(String id) {
         Session s = sessions.get(id);
@@ -73,41 +41,108 @@ public class InterviewService {
         return s;
     }
 
-    // ---------------------------------------------------------------- start
-    public StartResponse start(String resumeText, String role, String difficulty, int numQuestions) {
+    // ------------------------------------------------------------ create + prepare (async)
+    /** Registers the session and prepares it in the background (profile -> web research -> question plan). */
+    public String create(String resumeText, String role, String difficulty, int numQuestions) {
         Session s = new Session();
         s.id = UUID.randomUUID().toString();
-        s.role = role.isBlank() ? "Software Engineer" : role.trim();
+        s.role = role == null || role.isBlank() ? "Software Engineer" : role.trim();
         s.difficulty = difficulty;
         s.resumeText = resumeText;
-        s.techStack.addAll(extractTechStack(resumeText + "\n" + s.role));
-        numQuestions = Math.max(3, Math.min(numQuestions, 12));
-
-        List<Question> plan = null;
-        if (claude.enabled()) {
-            try { plan = planWithAi(s, numQuestions); }
-            catch (Exception e) { log.warn("AI question planning failed, using demo plan: {}", e.toString()); }
-        }
-        s.plan = plan != null && !plan.isEmpty() ? plan : demoPlan(s, numQuestions);
+        s.stage = "Reading your resume";
         sessions.put(s.id, s);
-
-        String intro = "Hello, and thanks for joining. I'm your AI interviewer today for the "
-                + s.role + " position. I've gone through your resume, and I'll ask you "
-                + s.plan.size() + " questions. Take your time and answer as you would in a real interview. Let's begin. "
-                + s.plan.get(0).question;
-        Turn t = new Turn(); t.question = s.plan.get(0); s.turns.add(t);
-        return new StartResponse(s.id, s.plan.size(), 0, intro, s.techStack);
+        int n = Math.max(3, Math.min(numQuestions, 12));
+        pool.submit(() -> prepare(s, n));
+        return s.id;
     }
 
-    private List<Question> planWithAi(Session s, int n) throws Exception {
+    public PrepareStatus prepareStatus(String id) {
+        Session s = get(id);
+        return new PrepareStatus(s.status, s.stage, s.error, s.plan.size(), s.techStack, s.intro,
+                s.sources.size(), s.researchNote);
+    }
+
+    private void prepare(Session s, int n) {
+        try {
+            List<Question> plan = null;
+            if (ai.enabled()) {
+                s.stage = "Analysing your resume and tech stack";
+                try { extractProfile(s); }
+                catch (Exception e) { log.warn("Profile extraction failed: {}", e.toString()); }
+
+                List<ResearchItem> items = List.of();
+                s.stage = "Researching trending interview questions online";
+                try {
+                    QuestionResearchService.Result r = research.fetch(s);
+                    items = r.items();
+                    s.sources = r.sources();
+                    s.researchNote = items.isEmpty()
+                            ? "Live web research found no verifiable sources, so questions come from your resume and expert knowledge."
+                            : "Questions were informed by " + r.sources().size() + " recent web sources (listed in your report).";
+                } catch (Exception e) {
+                    log.warn("Web research failed: {}", e.toString());
+                    s.researchNote = "Live web research was unavailable (" + brief(e)
+                            + "), so questions come from your resume and expert knowledge.";
+                }
+
+                s.stage = "Designing your interview";
+                try { plan = planWithAi(s, n, items); }
+                catch (Exception e) { log.warn("AI question planning failed, using demo plan: {}", e.toString()); }
+            } else {
+                s.researchNote = "Demo mode (no API key): no web research was done.";
+            }
+            if (plan == null || plan.isEmpty()) plan = demoPlan(s, n);
+
+            Turn first = new Turn();
+            first.question = plan.get(0);
+            s.turns.add(first);
+            String name = "Candidate".equals(s.candidateName) ? "" : " " + s.candidateName.split("\\s+")[0];
+            String stack = s.techStack.isEmpty() ? "" : " I'll focus on your " + String.join(", ",
+                    s.techStack.subList(0, Math.min(4, s.techStack.size()))) + " experience and on what's being asked in interviews lately.";
+            s.intro = "Hello" + name + ", and thanks for joining. I'm your AI interviewer today for the " + s.role
+                    + " position. I've gone through your resume." + stack + " I'll ask you " + plan.size()
+                    + " questions, with a few follow-ups. Take your time and answer as you would in a real interview. Let's begin. "
+                    + first.question.question;
+            s.plan = plan;               // volatile writes last, so pollers never see a half-built session
+            s.stage = "Ready";
+            s.status = "READY";
+        } catch (Exception e) {
+            log.error("Prepare failed", e);
+            s.error = "Could not prepare the interview: " + brief(e);
+            s.status = "FAILED";
+        }
+    }
+
+    private static String brief(Exception e) {
+        String m = e.getMessage() == null ? e.getClass().getSimpleName() : e.getMessage().replaceAll("\\s+", " ");
+        return m.length() > 160 ? m.substring(0, 160) + "…" : m;
+    }
+
+    private void extractProfile(Session s) throws Exception {
+        JsonNode r = ai.completeJson("You extract structured data from resumes.",
+                "Role applied for: " + s.role + "\nResume:\n\"\"\"\n" + s.resumeText + "\n\"\"\"\n\n"
+                        + "Return {\"candidateName\": string, \"experienceLevel\": string (e.g. \"Fresher\", \"3 years\"), "
+                        + "\"techStack\": [up to 10 main technologies/frameworks/tools the candidate actually uses, most important first, "
+                        + "short canonical names like \"Spring Boot\", \"PostgreSQL\", \"Kafka\"]}", 700);
+        if (r.hasNonNull("candidateName")) s.candidateName = r.get("candidateName").asText();
+        s.experienceLevel = r.path("experienceLevel").asText("");
+        List<String> stack = new ArrayList<>();
+        r.path("techStack").forEach(t -> { if (!t.asText().isBlank()) stack.add(t.asText().trim()); });
+        s.techStack = List.copyOf(stack);
+    }
+
+    private List<Question> planWithAi(Session s, int n, List<ResearchItem> items) throws Exception {
         String system = """
                 You are a senior engineer who has conducted hundreds of real technical interviews at product companies and
                 services firms. You interview the way it is really done today: conversational, scenario-driven, probing the
                 candidate's own resume claims, and always asking "why" and "what would you do if...". You never ask
                 trivia-list questions in a row and never sound like a textbook.""";
+        String researched = mapper.writeValueAsString(items.subList(0, Math.min(18, items.size())));
         String user = """
                 Target role: %s
                 Difficulty: %s
+                Candidate experience: %s
+                Candidate tech stack (from resume): %s
                 Number of main questions: %d
 
                 Resume:
@@ -115,41 +150,39 @@ public class InterviewService {
                 %s
                 \"\"\"
 
-                STEP 1 - Read the resume and extract: candidateName, experienceLevel (e.g. "Fresher", "3 yrs", "7 yrs"),
-                and techStack = the candidate's main technologies/frameworks/tools, most important first (max 10).
+                TRENDING QUESTIONS RESEARCHED FROM THE WEB THIS SESSION (may be empty):
+                %s
 
-                STEP 2 - Write %d questions that will be spoken ALOUD on a voice call (short, natural, answerable in 1-2 minutes,
-                no code-writing, no tables). Calibrate depth to experienceLevel and Difficulty. Follow this real-interview flow
-                and set each question's "round" to one of: "Intro", "Core Tech", "Project Deep-Dive", "Scenario", "Design", "Behavioural".
-                  1. Intro: ONE warm-up ("Walk me through your background..."), referencing something specific from the resume.
-                  2. Core Tech (about 40%% of questions): cover EACH of the top technologies in techStack at least once.
-                     Prefer practical, "how does it actually behave in production" questions over definitions, e.g. for Spring Boot:
-                     bean lifecycle surprises, @Transactional pitfalls, N+1 queries, connection pool exhaustion, handling a slow downstream call.
-                     Mention the technology by name and tie it to what the resume says they used it for. Include relevant current engineering
-                     practices and trends (such as resilience, observability, security, cloud cost, or AI integration) where they apply; do not
-                     invent tools or experience that the resume does not mention.
-                  3. Project Deep-Dive: pick specific projects/claims/numbers on the resume ("You mention you reduced latency by 40%% at X - how?").
-                  4. Scenario: a realistic production situation ("Your service's p99 latency doubled after a release. Walk me through your first 30 minutes.").
-                  5. Design (only if Intermediate/Advanced): a small trade-off or design question using their stack.
-                  6. Behavioural: ONE question (conflict, failure, ownership), last.
-                Every question must set "skill" to the specific technology it targets (or "General").
-                Vary phrasing like a human interviewer: "Suppose...", "I see you've worked with...", "Let's say...".
-                Do not repeat the same technology more than twice unless the stack is tiny.
+                Write %d questions that will be spoken ALOUD on a voice call (short, natural, answerable in 1-2 minutes,
+                no code-writing, no tables). Calibrate depth to the experience and difficulty. Follow this real-interview flow and set
+                each question's "round" to one of: "Intro", "Core Tech", "Project Deep-Dive", "Scenario", "Design", "Behavioural".
+                  1. Intro: ONE warm-up referencing something specific from the resume.
+                  2. Core Tech (about 40%% of questions): cover EACH of the top technologies at least once. Base AT LEAST 60%% of
+                     the Core Tech and Scenario questions on the researched trending questions above: re-word each into natural
+                     spoken form, tie it to what the candidate's resume says they built, and keep the underlying concept.
+                     For those, copy "sourceTitle" and "sourceUrl" EXACTLY from the researched item. For all other questions set both to null.
+                  3. Project Deep-Dive: specific projects/claims/numbers on the resume.
+                  4. Scenario: a realistic production situation.
+                  5. Design (only for Intermediate/Advanced): a small trade-off or design question using their stack.
+                  6. Behavioural: ONE question, last.
+                Every question sets "skill" to the specific technology it targets (or "General").
+                Vary phrasing like a human interviewer ("Suppose...", "I see you've worked with...").
 
-                STEP 3 - For roughly half of the Core Tech / Project / Scenario questions add a "followUp": ONE short probing
-                question an interviewer would ask after a typical answer (e.g. "And what if the table has 100 million rows?",
-                "Why did you choose that over Kafka?"). Use null for the others.
+                For roughly half of the Core Tech / Project / Scenario questions add a "followUp": ONE short probing question an
+                interviewer would ask after a typical answer. Use null for the others.
 
                 JSON schema:
-                {"candidateName": string, "experienceLevel": string, "techStack": [string],
-                 "questions": [{"round": string, "skill": string, "topic": string, "question": string, "followUp": string|null,
+                {"questions": [{"round": string, "skill": string, "topic": string, "question": string, "followUp": string|null,
+                                "sourceTitle": string|null, "sourceUrl": string|null,
                                 "idealAnswer": string (3-6 sentences: what a strong answer covers, incl. trade-offs),
                                 "keyPoints": [string, 3-5 short points]}]}
-                """.formatted(s.role, s.difficulty, n, s.resumeText, n);
-        JsonNode root = claude.completeJson(system, user, 6000);
-        if (root.hasNonNull("candidateName")) s.candidateName = root.get("candidateName").asText();
-        s.experienceLevel = root.path("experienceLevel").asText("");
-        root.path("techStack").forEach(t -> addTechIfMissing(s.techStack, t.asText()));
+                """.formatted(s.role, s.difficulty,
+                s.experienceLevel.isBlank() ? "unknown" : s.experienceLevel,
+                s.techStack.isEmpty() ? "(infer from resume)" : String.join(", ", s.techStack),
+                n, s.resumeText, researched, n);
+        JsonNode root = ai.completeJson(system, user, 7000);
+
+        Set<String> allowed = items.stream().map(i -> QuestionResearchService.norm(i.sourceUrl())).collect(Collectors.toSet());
         List<Question> out = new ArrayList<>();
         for (JsonNode q : root.path("questions")) {
             Question x = new Question();
@@ -158,6 +191,11 @@ public class InterviewService {
             x.skill = q.path("skill").asText("General");
             x.topic = q.path("topic").asText();
             x.followUp = q.hasNonNull("followUp") ? q.get("followUp").asText() : null;
+            String url = q.hasNonNull("sourceUrl") ? q.get("sourceUrl").asText() : null;
+            if (url != null && allowed.contains(QuestionResearchService.norm(url))) {   // never show an unverified link
+                x.sourceUrl = url;
+                x.sourceTitle = q.hasNonNull("sourceTitle") ? q.get("sourceTitle").asText() : url;
+            }
             x.idealAnswer = q.path("idealAnswer").asText();
             q.path("keyPoints").forEach(k -> x.keyPoints.add(k.asText()));
             if (!x.question.isBlank()) out.add(x);
@@ -168,6 +206,7 @@ public class InterviewService {
     // --------------------------------------------------------------- answer
     public AnswerResponse answer(String id, String answer) {
         Session s = get(id);
+        if (!"READY".equals(s.status)) throw new IllegalStateException("Interview is not ready yet");
         if (s.turns.isEmpty() || s.turns.get(s.turns.size() - 1).complete())
             throw new IllegalStateException("No pending question");
         Turn current = s.turns.get(s.turns.size() - 1);
@@ -180,7 +219,7 @@ public class InterviewService {
             String fu = current.question.followUp;
             if (fu != null && !fu.isBlank() && !text.startsWith("(no answer")) {
                 current.followUpQuestion = fu;
-                return new AnswerResponse(false, true, curIdx, s.plan.size(), acknowledge(s, current, text) + " " + fu);
+                return new AnswerResponse(false, true, curIdx, s.plan.size(), acknowledge(current, text) + " " + fu);
             }
         } else {
             current.followUpAnswer = text;
@@ -193,19 +232,19 @@ public class InterviewService {
         }
         Question q = s.plan.get(next);
         Turn t = new Turn(); t.question = q; s.turns.add(t);
-        String ack = current.followUpQuestion != null ? acknowledge(s, current, text) : acknowledge(s, current, current.candidateAnswer);
+        String ack = acknowledge(current, text);
         return new AnswerResponse(false, false, next, s.plan.size(), (ack.isBlank() ? "Thank you. " : ack + " ") + q.question);
     }
 
     /** One short, natural reaction to the candidate's answer (no scoring, no hints at the answer key). */
-    private String acknowledge(Session s, Turn t, String lastAnswer) {
-        if (!claude.enabled()) return "Thanks, that's helpful.";
+    private String acknowledge(Turn t, String lastAnswer) {
+        if (!ai.enabled()) return "Thanks, that's helpful.";
         try {
-            String r = claude.complete(
+            String asked = t.followUpQuestion != null && t.followUpAnswer != null ? t.followUpQuestion : t.question.question;
+            return ai.complete(
                     "You are a friendly interviewer on a voice call. Reply with ONE short spoken sentence (max 20 words) reacting to the candidate's answer. "
                             + "Be neutral-to-warm, never reveal whether the answer was right or wrong, never give hints or the correct answer. No questions.",
-                    "Question: " + (t.followUpQuestion != null && t.followUpAnswer != null ? t.followUpQuestion : t.question.question) + "\nCandidate answer: " + lastAnswer, 80);
-            return r.trim();
+                    "Question: " + asked + "\nCandidate answer: " + lastAnswer, 80).trim();
         } catch (Exception e) {
             log.warn("ack failed: {}", e.toString());
             return "Thanks for that.";
@@ -213,17 +252,25 @@ public class InterviewService {
     }
 
     // --------------------------------------------------------------- report
-    public Report report(String id) {
+    public synchronized Report report(String id) {
         Session s = get(id);
         if (s.report != null) return s.report;
         if (!s.finished()) throw new IllegalStateException("Interview is not finished yet");
         Report r = null;
-        if (claude.enabled()) {
+        boolean aiEvaluationFailed = false;
+        if (ai.enabled()) {
             try { r = evaluateWithAi(s); }
-            catch (Exception e) { log.warn("AI evaluation failed, using demo scoring: {}", e.toString()); }
+            catch (Exception e) {
+                log.warn("AI evaluation failed, using demo scoring: {}", e.toString());
+                aiEvaluationFailed = true;
+            }
         }
-        s.report = r != null ? r : demoReport(s);
-        return s.report;
+        if (r == null) r = demoReport(s, aiEvaluationFailed);
+        r.skillScores = skillScores(r);
+        r.sources = s.sources;
+        r.researchNote = s.researchNote;
+        s.report = r;
+        return r;
     }
 
     private Report evaluateWithAi(Session s) throws Exception {
@@ -231,37 +278,45 @@ public class InterviewService {
         for (int i = 0; i < s.turns.size(); i++) {
             Turn t = s.turns.get(i);
             sb.append("Q").append(i + 1).append(": ").append(t.question.question).append('\n')
+              .append("Round: ").append(t.question.round).append(" | Skill: ").append(t.question.skill).append('\n')
               .append("Reference answer: ").append(t.question.idealAnswer).append('\n')
               .append("Key points: ").append(String.join("; ", t.question.keyPoints)).append('\n')
-              .append("Round: ").append(t.question.round).append(" | Skill: ").append(t.question.skill).append('\n')
               .append("Candidate answer (speech transcript, may contain recognition errors): ").append(t.candidateAnswer).append('\n');
             if (t.followUpQuestion != null)
                 sb.append("Interviewer follow-up: ").append(t.followUpQuestion).append('\n')
                   .append("Candidate follow-up answer: ").append(t.followUpAnswer).append('\n');
             sb.append('\n');
         }
-        String system = "You are a fair, rigorous interview evaluator. Score only on content. Candidate answers are speech transcripts; ignore minor transcription errors and filler words.";
+        String system = "You are a fair, rigorous interview panel evaluator following standard structured-interview practice: "
+                + "score against a fixed rubric, justify with evidence from the answer, and calibrate to the candidate's experience level. "
+                + "Candidate answers are speech transcripts; ignore minor transcription errors and filler words.";
         String user = """
-                Role: %s   Difficulty: %s
+                Role: %s   Difficulty: %s   Experience: %s
 
                 Resume excerpt:
                 %s
 
                 Interview transcript:
                 %s
-                Evaluate each question 0-10 (main answer plus follow-up answer together) against the reference answer and key points.
-                Judge technical accuracy, depth, practical/production awareness and clarity, like a real hiring panel. Be specific and constructive.
-                An empty/"(no answer given)" answer scores 0.
+                Evaluate each question (main answer and follow-up answer together) against the reference answer and key points.
+                Rubric, each dimension 0-5: accuracy (technical correctness), depth (internals, trade-offs, edge cases),
+                practical (real production/hands-on experience, concrete examples), communication (structure and clarity; STAR for behavioural).
+                "score" is 0-10 overall for the question. An empty/"(no answer given)" answer scores 0 everywhere.
+                The answer key must be what a strong candidate would say in an interview, covering trade-offs, not a textbook definition.
+
                 JSON schema:
                 {"verdict": "Strong Hire"|"Hire"|"Borderline"|"No Hire", "summary": string (3-5 sentences),
                  "strengths": [string], "improvements": [string],
-                 "questions": [{"score": int 0-10, "feedback": string (2-4 sentences, about THIS answer),
-                                "answerKey": string (a model answer, 3-6 sentences), "keyPoints": [string],
-                                "missed": [string key points the candidate missed]}]}
+                 "questions": [{"score": int, "rubric": {"accuracy": int, "depth": int, "practical": int, "communication": int},
+                                "feedback": string (2-4 sentences about THIS answer, citing what they said),
+                                "answerKey": string (model answer, 4-7 sentences),
+                                "keyPoints": [string], "missed": [string key points the candidate missed],
+                                "commonMistakes": [string, 2-3 mistakes candidates typically make on this question],
+                                "tip": string (one sentence: how to phrase/structure this answer better in a real interview)}]}
                 The "questions" array MUST have exactly %d items in the same order as the transcript.
-                """.formatted(s.role, s.difficulty,
+                """.formatted(s.role, s.difficulty, s.experienceLevel,
                 s.resumeText.substring(0, Math.min(3000, s.resumeText.length())), sb, s.turns.size());
-        JsonNode root = claude.completeJson(system, user, 6000);
+        JsonNode root = ai.completeJson(system, user, 9000);
 
         Report r = new Report();
         r.verdict = root.path("verdict").asText("Borderline");
@@ -273,18 +328,20 @@ public class InterviewService {
         for (int i = 0; i < s.turns.size(); i++) {
             Turn t = s.turns.get(i);
             JsonNode q = qs.path(i);
-            QuestionResult qr = new QuestionResult();
-            qr.number = i + 1;
-            qr.round = t.question.round; qr.skill = t.question.skill;
-            qr.question = t.question.question;
-            qr.candidateAnswer = t.candidateAnswer;
-            qr.followUpQuestion = t.followUpQuestion; qr.followUpAnswer = t.followUpAnswer;
+            QuestionResult qr = baseResult(i, t);
             qr.score = Math.max(0, Math.min(10, q.path("score").asInt(0)));
+            qr.standard = standardOf(qr.score);
+            Map<String, Integer> rub = new LinkedHashMap<>();
+            for (String k : List.of("accuracy", "depth", "practical", "communication"))
+                rub.put(k, Math.max(0, Math.min(5, q.path("rubric").path(k).asInt(0))));
+            qr.rubric = rub;
             qr.feedback = q.path("feedback").asText();
             qr.answerKey = q.path("answerKey").asText(t.question.idealAnswer);
             q.path("keyPoints").forEach(n -> qr.keyPoints.add(n.asText()));
             if (qr.keyPoints.isEmpty()) qr.keyPoints.addAll(t.question.keyPoints);
             q.path("missed").forEach(n -> qr.missed.add(n.asText()));
+            q.path("commonMistakes").forEach(n -> qr.commonMistakes.add(n.asText()));
+            qr.tip = q.path("tip").asText("");
             total += qr.score;
             r.questions.add(qr);
         }
@@ -292,156 +349,88 @@ public class InterviewService {
         return r;
     }
 
-    // ------------------------------------------------------------ demo mode
-    private List<Question> demoPlan(Session s, int n) {
-        List<Question> out = new ArrayList<>();
-        List<String> skills = s.techStack.isEmpty() ? List.of(s.role) : s.techStack;
-        for (String skill : skills) {
-            if (out.size() == n) break;
-            out.add(technicalQuestion(skill, 0));
-        }
-        if (out.size() < n && !s.techStack.isEmpty()) out.add(projectQuestion(s.techStack.get(0)));
-        if (out.size() < n && !s.techStack.isEmpty()) out.add(scenarioQuestion(s.techStack.get(0)));
+    private QuestionResult baseResult(int i, Turn t) {
+        QuestionResult qr = new QuestionResult();
+        qr.number = i + 1;
+        qr.round = t.question.round;
+        qr.skill = t.question.skill;
+        qr.question = t.question.question;
+        qr.candidateAnswer = t.candidateAnswer;
+        qr.followUpQuestion = t.followUpQuestion;
+        qr.followUpAnswer = t.followUpAnswer;
+        qr.sourceTitle = t.question.sourceTitle;
+        qr.sourceUrl = t.question.sourceUrl;
+        return qr;
+    }
 
-        int extra = 1;
-        int targetBeforeBehavioral = n >= 8 ? n - 1 : n;
-        while (out.size() < targetBeforeBehavioral) {
-            String skill = skills.get((extra - 1) % skills.size());
-            out.add(technicalQuestion(skill, extra));
-            extra++;
+    private static String standardOf(int score) {
+        return score >= 9 ? "Exceeds the bar" : score >= 7 ? "Meets the bar" : score >= 4 ? "Partially meets the bar" : "Does not meet the bar";
+    }
+
+    private List<SkillScore> skillScores(Report r) {
+        Map<String, List<Integer>> by = new LinkedHashMap<>();
+        for (QuestionResult q : r.questions) {
+            String k = q.skill == null || q.skill.isBlank() ? "General" : q.skill;
+            by.computeIfAbsent(k, x -> new ArrayList<>()).add(q.score);
         }
-        if (out.size() < n) out.add(behavioralQuestion(skills.get(0)));
+        List<SkillScore> out = new ArrayList<>();
+        by.forEach((k, v) -> out.add(new SkillScore(k,
+                Math.round(v.stream().mapToInt(Integer::intValue).average().orElse(0) * 10) / 10.0)));
         return out;
     }
 
-    private List<String> extractTechStack(String text) {
-        List<TechOccurrence> occurrences = new ArrayList<>();
-        for (SkillPattern skill : SKILL_PATTERNS) {
-            Matcher matcher = skill.pattern().matcher(text);
-            if (matcher.find()) occurrences.add(new TechOccurrence(matcher.start(), skill.name()));
-        }
-        occurrences.sort(Comparator.comparingInt(TechOccurrence::position));
-        List<String> stack = new ArrayList<>();
-        for (TechOccurrence occurrence : occurrences) {
-            addTechIfMissing(stack, occurrence.name());
-            if (stack.size() == 10) break;
-        }
-        return stack;
-    }
-
-    private void addTechIfMissing(List<String> stack, String skill) {
-        if (skill == null || skill.isBlank()) return;
-        if (stack.stream().noneMatch(existing -> existing.equalsIgnoreCase(skill.trim()))) stack.add(skill.trim());
-    }
-
-    private Question technicalQuestion(String skill, int variant) {
-        String normalized = skill.toLowerCase(Locale.ROOT);
-        QuestionTemplate[] templates = switch (normalized) {
-            case "java" -> new QuestionTemplate[]{
-                    new QuestionTemplate("Java concurrency", "In the Java services on your resume, how would you choose between virtual threads and a bounded executor for a high-throughput API, and prevent a slow dependency from overwhelming it?", "A strong answer weighs runtime compatibility, blocking versus CPU-bound work, concurrency limits, backpressure, and downstream capacity.", "Runtime compatibility|Workload type|Concurrency limits|Backpressure", "How would you enforce a limit on concurrent calls to that dependency?"),
-                    new QuestionTemplate("Java performance", "When a Java service has unpredictable latency or memory pressure in production, what evidence would you gather before changing the garbage collector or concurrency model?", "A strong answer uses metrics, traces, thread and heap diagnostics, workload characteristics, and a measured change with rollback criteria.", "Latency and allocation metrics|Thread and heap diagnostics|Workload profile|Measured change", "Which metric would tell you the change actually helped?")
-            };
-            case "spring boot", "spring" -> new QuestionTemplate[]{
-                    new QuestionTemplate("Spring Boot transactions", "For the Spring Boot services on your resume, where would you draw a transaction boundary when a request updates the database and also calls a downstream service?", "A strong answer avoids holding a database transaction across a network call and discusses consistency, timeouts, retries, and an outbox or compensating action where appropriate.", "Transaction boundary|Network failure|Consistency strategy|Timeouts and retries", "How would you avoid publishing an event twice if the request is retried?"),
-                    new QuestionTemplate("Spring Boot production", "A Spring Boot endpoint slows down as traffic grows. How would you check for database connection-pool saturation, N+1 queries, and slow downstream calls before scaling it?", "A strong answer follows traces and metrics, inspects query counts and plans, checks pool wait time, and fixes the measured bottleneck before scaling.", "Distributed traces|Pool saturation|Query behavior|Measured bottleneck", "What signal would distinguish pool exhaustion from a slow database query?")
-            };
-            case "postgresql", "mysql", "sql" -> new QuestionTemplate[]{
-                    new QuestionTemplate(skill + " query performance", "A query behind a production endpoint becomes slow as its table grows. How would you use the query plan and workload data to decide whether an index is the right fix?", "A strong answer examines the actual plan, selectivity, row counts, write overhead, and representative query patterns before validating with latency measurements.", "Execution plan|Selectivity|Write overhead|Measured validation", "How would you check that the new index has not made writes or other queries worse?"),
-                    new QuestionTemplate(skill + " reliability", "How would you handle database connection-pool pressure when application traffic spikes but the database has limited capacity?", "A strong answer covers pool sizing, bounded concurrency, timeouts, queueing, load shedding, and database-side monitoring.", "Pool sizing|Bounded concurrency|Timeouts|Database monitoring", "What would you do with requests waiting longer than the service's latency budget?")
-            };
-            case "kafka" -> new QuestionTemplate[]{
-                    new QuestionTemplate("Kafka reliability", "Your Kafka consumer is falling behind and some messages may be delivered more than once. How would you investigate the lag and make processing safe to retry?", "A strong answer checks consumer lag, partition balance, processing time, offset commits, idempotency, and the delivery guarantees required by the business flow.", "Consumer lag|Partition balance|Offset strategy|Idempotent processing", "How would you make a database update and offset commit safe across a crash?"),
-                    new QuestionTemplate("Kafka scaling", "How would you choose Kafka partition keys and consumer parallelism for an event stream that needs both ordering and higher throughput?", "A strong answer explains per-key ordering, partition count limits, hot keys, consumer group behavior, and the trade-offs involved in changing partitions.", "Ordering scope|Partition key|Hot partitions|Consumer group limits", "What would you do if one customer became a hot key?")
-            };
-            case "react" -> new QuestionTemplate[]{
-                    new QuestionTemplate("React performance", "A React screen becomes slow as its data and component tree grow. How would you find the actual bottleneck before adding memoization or moving more work to the client?", "A strong answer uses profiling, checks render frequency and data volume, and considers state boundaries, network payloads, and server/client rendering trade-offs.", "Profiler evidence|Render frequency|State boundaries|Rendering trade-offs", "How would you confirm that memoization reduced user-visible latency?")
-            };
-            case "typescript", "javascript", "node.js" -> new QuestionTemplate[]{
-                    new QuestionTemplate(skill + " runtime", "How would you keep a " + skill + " service responsive when one request path performs slow I/O or unexpectedly expensive work?", "A strong answer distinguishes event-loop or runtime blocking from I/O wait, bounds concurrency, applies timeouts, and observes saturation.", "Runtime blocking|Bounded concurrency|Timeouts|Runtime metrics", "How would you detect event-loop blocking in production?"),
-                    new QuestionTemplate(skill + " reliability", "How do you validate untrusted data at a " + skill + " service boundary and keep failures observable without leaking sensitive information?", "A strong answer covers runtime validation, safe error responses, structured logs, tracing, and redaction of secrets and personal data.", "Runtime validation|Safe errors|Structured observability|Sensitive-data redaction", "Where would you validate a payload shared across multiple services?")
-            };
-            case "python", "django", "fastapi", "flask" -> new QuestionTemplate[]{
-                    new QuestionTemplate(skill + " concurrency", "For the " + skill + " workloads on your resume, how would you decide between asynchronous I/O, multiple worker processes, and a task queue as traffic increases?", "A strong answer distinguishes I/O-bound and CPU-bound work, explains worker and queue limits, and includes timeouts and backpressure.", "Workload type|Concurrency model|Worker limits|Backpressure", "How would you prevent a burst of queued work from exhausting memory?"),
-                    new QuestionTemplate(skill + " production", "A " + skill + " API has rising latency under load. What measurements would you use to determine whether the bottleneck is application CPU, database access, or external I/O?", "A strong answer combines request traces, CPU and memory metrics, query timing, and dependency latency before making a targeted change.", "Tracing|CPU and memory|Query timing|Dependency latency", "How would you separate queueing time from execution time?")
-            };
-            case "aws", "azure", "google cloud" -> new QuestionTemplate[]{
-                    new QuestionTemplate(skill + " architecture", "For a service running on " + skill + ", how would you balance availability, least-privilege access, and cost as request volume grows?", "A strong answer explains failure domains, identity and access boundaries, autoscaling limits, observability, and cost attribution.", "Failure domains|Least privilege|Scaling limits|Cost visibility", "How would you detect that autoscaling is increasing cost without improving latency?"),
-                    new QuestionTemplate(skill + " reliability", "A dependency in your " + skill + " environment is degraded in one region. How would you reduce customer impact and verify recovery without creating a retry storm?", "A strong answer uses health signals, bounded retries, traffic shifting or failover, and clear recovery checks.", "Health signals|Bounded retries|Traffic management|Recovery validation", "What signal would make you shift traffic back to the recovered region?")
-            };
-            case "kubernetes" -> new QuestionTemplate[]{
-                    new QuestionTemplate("Kubernetes operations", "A Kubernetes deployment rolls out successfully, but users see intermittent errors and restarts. How would you investigate readiness, liveness, resource limits, and rollout behavior?", "A strong answer distinguishes startup and readiness from liveness, inspects events and resource pressure, and uses staged rollouts with observable health criteria.", "Probe semantics|Events and metrics|Resource pressure|Rollout safety", "How can an overly aggressive liveness probe make an outage worse?"),
-                    new QuestionTemplate("Kubernetes scaling", "How would you decide whether a Kubernetes workload needs more replicas, more resources per pod, or a change to its request handling?", "A strong answer uses utilization and saturation metrics, considers startup and scheduling constraints, and verifies the bottleneck before scaling.", "Utilization versus saturation|Pod scheduling|Request handling|Measured validation", "What happens if the autoscaler reacts to the wrong metric?")
-            };
-            case "docker" -> new QuestionTemplate[]{
-                    new QuestionTemplate("Docker security", "How would you make a Docker image for a production service smaller and safer without making builds difficult to reproduce?", "A strong answer covers multi-stage builds, minimal trusted base images, pinned dependencies, non-root execution, and image scanning.", "Multi-stage build|Trusted base image|Reproducibility|Non-root and scanning", "How would you prove the deployed image matches the artifact that passed CI?")
-            };
-            case "redis" -> new QuestionTemplate[]{
-                    new QuestionTemplate("Redis caching", "A Redis-backed cache reduces database load, but users occasionally see stale data or a sudden miss spike. How would you reason about invalidation, TTLs, and stampedes?", "A strong answer describes consistency requirements, bounded TTLs, invalidation ownership, request coalescing, and cache health metrics.", "Consistency requirements|TTL and invalidation|Stampede control|Cache metrics", "How would you keep a popular key from causing a thundering herd on expiry?")
-            };
-            case "langchain", "llamaindex", "openai", "anthropic", "rag", "llm" -> new QuestionTemplate[]{
-                    new QuestionTemplate(skill + " in production", "For the " + skill + " work on your resume, how would you evaluate a retrieval-augmented AI feature before release and keep it safe, useful, and affordable in production?", "A strong answer covers representative evaluation data, retrieval quality, grounded responses, prompt-injection and privacy risks, model/version tracking, and latency and cost monitoring.", "Evaluation set|Retrieval and grounding|Safety and privacy|Version, latency, and cost monitoring", "How would you tell whether a bad answer came from retrieval or from the model?"),
-                    new QuestionTemplate(skill + " reliability", "An AI feature using " + skill + " starts producing inconsistent answers after a model or prompt change. How would you detect the regression and roll it out safely?", "A strong answer uses versioned prompts and models, offline and online evaluations, a staged rollout, and monitoring for quality, safety, latency, and cost.", "Versioned changes|Offline and online evaluation|Staged rollout|Quality and cost signals", "How would you keep an evaluation set from leaking into the prompt or training data?")
-            };
-            case "microservices" -> new QuestionTemplate[]{
-                    new QuestionTemplate("Service boundaries", "When a request crosses several services, how would you make failures diagnosable and keep one slow dependency from exhausting the whole request path?", "A strong answer covers tracing, timeouts, bounded retries, circuit breaking or load shedding, and clear ownership of service boundaries.", "Distributed tracing|Timeout budgets|Bounded retries|Failure isolation", "How would you avoid retrying the same failed operation at every service layer?")
-            };
-            default -> new QuestionTemplate[]{
-                    new QuestionTemplate(skill + " in production", "I see " + skill + " on your resume. Tell me how you have used it, then explain how you would diagnose a production issue involving performance, reliability, or security in that part of the system.", "A strong answer connects hands-on use of the named technology to a systematic diagnosis, relevant observability, trade-offs, and a verified fix.", "Specific use case|Failure hypothesis|Relevant observability|Verified fix", "What signal would you check first, and why?")
-            };
+    // ------------------------------------------------------------ demo mode
+    private List<Question> demoPlan(Session s, int n) {
+        String[][] bank = {
+            {"Tell me about yourself and what drew you to the " + s.role + " role.", "Background",
+                "A strong answer gives a concise career narrative, highlights relevant experience and links it to the role's requirements.",
+                "Concise narrative|Relevant experience|Motivation for this role"},
+            {"Walk me through the project on your resume that you're proudest of. What was your specific contribution?", "Projects",
+                "A strong answer explains the problem, the architecture or approach, the candidate's own contribution, and measurable results.",
+                "Problem context|Own contribution|Technical decisions|Measurable outcome"},
+            {"Describe a difficult technical problem you faced and how you debugged or solved it.", "Problem solving",
+                "A strong answer uses a clear structure: symptoms, hypotheses, how they were tested, the root cause, the fix and lessons learned.",
+                "Structured approach|Root cause|Fix and verification|Lessons learned"},
+            {"How do you ensure the quality and maintainability of the code you write?", "Engineering practices",
+                "Covers automated testing, code review, clean design, CI/CD, documentation and monitoring, with concrete examples.",
+                "Testing|Code review|CI/CD|Concrete example"},
+            {"Tell me about a time you disagreed with a teammate. How did you handle it?", "Behavioural",
+                "A strong STAR answer: situation, the disagreement, listening and data-driven resolution, and a positive outcome or learning.",
+                "STAR structure|Empathy|Data-driven resolution|Outcome"},
+            {"How do you stay current with new technologies, and what have you learned recently?", "Growth",
+                "Names specific resources and a recent concrete learning that was applied in practice.",
+                "Specific sources|Recent example|Applied learning"},
+            {"Where do you see your career in the next three to five years?", "Career goals",
+                "Realistic, role-aligned goals showing ambition and awareness of the skills they need to build.",
+                "Realistic goals|Alignment with role|Skill development"},
         };
-        QuestionTemplate template = templates[variant % templates.length];
-        return createQuestion("Core Tech", skill, template);
+        List<Question> out = new ArrayList<>();
+        for (int i = 0; i < n; i++) {
+            String[] b = bank[i % bank.length];
+            Question q = new Question();
+            q.question = b[0]; q.topic = b[1]; q.idealAnswer = b[2]; q.round = "Demo"; q.skill = "General";
+            q.keyPoints.addAll(Arrays.asList(b[3].split("\\|")));
+            out.add(q);
+        }
+        return out;
     }
 
-    private Question projectQuestion(String skill) {
-        return createQuestion("Project Deep-Dive", skill, new QuestionTemplate(
-                "Resume project", "Your resume lists " + skill + ". Walk me through a project where you used it: what did you build, what was the hardest technical trade-off, and how did you measure the result?",
-                "A strong answer explains the problem, the candidate's own contribution, why the technology and design were chosen, and a measurable outcome.",
-                "Problem context|Own contribution|Technical trade-off|Measured outcome", "What alternative did you consider, and what would make you choose it now?"));
-    }
-
-    private Question scenarioQuestion(String skill) {
-        return createQuestion("Scenario", skill, new QuestionTemplate(
-                "Production scenario", "Suppose a service using " + skill + " shows rising p99 latency and intermittent failures after a release. How would you investigate, limit customer impact, and decide what to change?",
-                "A strong answer prioritizes impact, uses metrics and traces to isolate the regression, mitigates safely, and verifies the fix with explicit recovery criteria.",
-                "Impact assessment|Metrics and traces|Safe mitigation|Recovery criteria", "What would you roll back or disable first if the impact kept growing?"));
-    }
-
-    private Question behavioralQuestion(String skill) {
-        Question question = createQuestion("Behavioural", skill, new QuestionTemplate(
-                "Ownership", "Tell me about a time you took ownership of a difficult issue involving " + skill + ". How did you work with others, and what changed as a result?",
-                "A strong answer gives a specific situation, the candidate's actions and collaboration, and a concrete outcome or lesson.",
-                "Specific situation|Personal actions|Collaboration|Outcome and learning", null));
-        return question;
-    }
-
-    private Question createQuestion(String round, String skill, QuestionTemplate template) {
-        Question question = new Question();
-        question.question = template.question();
-        question.topic = template.topic();
-        question.round = round;
-        question.skill = skill;
-        question.followUp = template.followUp();
-        question.idealAnswer = template.idealAnswer();
-        question.keyPoints.addAll(Arrays.asList(template.keyPoints().split("\\|")));
-        return question;
-    }
-
-    private record SkillPattern(String name, Pattern pattern) {}
-    private record TechOccurrence(int position, String name) {}
-    private record QuestionTemplate(String topic, String question, String idealAnswer, String keyPoints, String followUp) {}
-
-    private Report demoReport(Session s) {
+    private Report demoReport(Session s, boolean aiEvaluationFailed) {
         Report r = new Report();
+        String providerKey = ai.apiKeyEnvironmentVariable();
+        String providerName = ai.displayName();
         int total = 0;
         for (int i = 0; i < s.turns.size(); i++) {
             Turn t = s.turns.get(i);
-            QuestionResult qr = new QuestionResult();
-            qr.number = i + 1; qr.round = t.question.round; qr.skill = t.question.skill; qr.question = t.question.question; qr.candidateAnswer = t.candidateAnswer;
+            QuestionResult qr = baseResult(i, t);
             int words = t.candidateAnswer.startsWith("(no answer") ? 0 : t.candidateAnswer.split("\\s+").length;
             qr.score = Math.min(10, words / 8);
-            qr.feedback = "DEMO MODE: score is only a rough length heuristic (" + words
-                    + " words). Set ANTHROPIC_API_KEY for real content-based evaluation.";
+            qr.standard = standardOf(qr.score);
+            qr.feedback = aiEvaluationFailed
+                    ? "AI evaluation failed; this is only a rough word-count estimate. Check the server logs and verify "
+                            + providerKey + ", account access, and the configured model."
+                    : "DEMO MODE: score is only a rough length heuristic (" + words
+                            + " words). Set " + providerKey + " for real content-based evaluation.";
             qr.answerKey = t.question.idealAnswer;
             qr.keyPoints.addAll(t.question.keyPoints);
             total += qr.score;
@@ -449,9 +438,15 @@ public class InterviewService {
         }
         r.overallScore = Math.round(total * 100f / (10 * s.turns.size()));
         r.verdict = r.overallScore >= 70 ? "Hire" : r.overallScore >= 45 ? "Borderline" : "No Hire";
-        r.summary = "Demo mode is active, so this evaluation is not AI-generated. Provide an Anthropic API key to get real feedback.";
+        r.summary = aiEvaluationFailed
+                ? "AI evaluation failed, so this report uses a rough word-count estimate instead of AI-generated feedback. Check the server logs and verify "
+                        + providerKey + ", API access, and model configuration."
+                : "Demo mode is active because no " + providerName + " API key is configured, so this evaluation is not AI-generated. Set "
+                        + providerKey + " to get real feedback.";
         r.strengths.add("Completed the full interview");
-        r.improvements.add("Enable AI mode for personalised feedback");
+        r.improvements.add(aiEvaluationFailed
+                ? "Resolve the " + providerName + " API configuration to get personalised feedback"
+                : "Set " + providerKey + " for personalised feedback");
         return r;
     }
 }
