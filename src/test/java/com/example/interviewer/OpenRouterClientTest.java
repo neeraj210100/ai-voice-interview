@@ -27,7 +27,7 @@ class OpenRouterClientTest {
                 .andExpect(header("X-Title", "ai-interviewer"))
                 .andExpect(content().contentType(MediaType.APPLICATION_JSON))
                 .andExpect(content().json("""
-                        {"model":"openai/gpt-4o-mini","max_tokens":128,
+                        {"model":"openai/gpt-4o-mini","max_tokens":160,"reasoning":{"effort":"low"},
                          "messages":[{"role":"system","content":"system prompt"},
                                      {"role":"user","content":"user prompt"}]}
                         """))
@@ -66,6 +66,31 @@ class OpenRouterClientTest {
         assertEquals("https://example.com/interview", result.sources().get(0).url());
         assertEquals("Example", result.sources().get(0).title());
         assertEquals("https://example.com/other", result.sources().get(1).url());
+        server.verify();
+    }
+
+    @Test
+    void retriesOnceWithLargerBudgetWhenReasoningLeavesContentEmpty() {
+        RestClient.Builder builder = RestClient.builder();
+        MockRestServiceServer server = MockRestServiceServer.bindTo(builder).build();
+        OpenRouterClient client = new OpenRouterClient(builder, "test-openrouter-key", "openrouter/free", "https://openrouter.ai/api/v1");
+        server.expect(requestTo("https://openrouter.ai/api/v1/chat/completions"))
+                .andExpect(content().json("""
+                        {"max_tokens":160}
+                        """))
+                .andRespond(withSuccess("""
+                        {"choices":[{"message":{"role":"assistant","content":""},"finish_reason":"length"}],
+                         "usage":{"completion_tokens_details":{"reasoning_tokens":160}}}
+                        """, MediaType.APPLICATION_JSON));
+        server.expect(requestTo("https://openrouter.ai/api/v1/chat/completions"))
+                .andExpect(content().json("""
+                        {"max_tokens":2560}
+                        """))
+                .andRespond(withSuccess("""
+                        {"choices":[{"message":{"role":"assistant","content":"{\\"ok\\":true}"},"finish_reason":"stop"}]}
+                        """, MediaType.APPLICATION_JSON));
+
+        assertEquals("{\"ok\":true}", client.complete("system prompt", "user prompt", 128));
         server.verify();
     }
 }
