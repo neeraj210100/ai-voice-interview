@@ -4,7 +4,6 @@ import com.example.interviewer.model.Models.Source;
 import com.fasterxml.jackson.databind.JsonNode;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.http.MediaType;
-import org.springframework.http.client.SimpleClientHttpRequestFactory;
 import org.springframework.stereotype.Component;
 import org.springframework.web.client.RestClient;
 
@@ -22,10 +21,7 @@ public class ClaudeClient implements AiProviderClient {
                         @Value("${anthropic.api-key:}") String apiKey,
                         @Value("${anthropic.model}") String model,
                         @Value("${anthropic.base-url}") String baseUrl) {
-        SimpleClientHttpRequestFactory f = new SimpleClientHttpRequestFactory();
-        f.setConnectTimeout(10_000);
-        f.setReadTimeout(180_000);               // web research can take a while
-        this.http = builder.clone().baseUrl(baseUrl).requestFactory(f).build();
+        this.http = builder.baseUrl(baseUrl).build();
         this.apiKey = apiKey;
         this.model = model;
     }

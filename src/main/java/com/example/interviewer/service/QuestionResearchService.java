@@ -53,10 +53,15 @@ public class QuestionResearchService {
                            "whyTrending": string (max 20 words), "sourceTitle": string, "sourceUrl": string}]}
                 """.formatted(s.role, s.experienceLevel, s.difficulty, stack, year, year);
 
-        AiProviderClient.SearchResult res = ai.completeWithSearch(system, user, 5000, 8);
+        AiProviderClient.SearchResult res = ai.completeWithSearch(system, user, 8000, 8);
 
         Set<String> real = new HashSet<>();
-        res.sources().forEach(src -> real.add(norm(src.url())));
+        Map<String, Source> byTitle = new HashMap<>();
+        for (Source src : res.sources()) {
+            if (src.url() == null || !src.url().startsWith("http")) continue;
+            real.add(norm(src.url()));
+            if (src.title() != null && !src.title().isBlank()) byTitle.putIfAbsent(normTitle(src.title()), src);
+        }
 
         JsonNode root = ai.extractJson(res.text());
         List<ResearchItem> items = new ArrayList<>();
@@ -64,21 +69,45 @@ public class QuestionResearchService {
         for (JsonNode n : root.path("items")) {
             String q = n.path("question").asText("").trim();
             String url = n.path("sourceUrl").asText("").trim();
+            String title = n.path("sourceTitle").asText("").trim();
+            if (q.isEmpty() || !url.startsWith("http")) continue;
             // keep only questions whose cited page genuinely appeared in the search results
-            if (q.isEmpty() || !url.startsWith("http") || !real.contains(norm(url))) continue;
-            String title = n.path("sourceTitle").asText(url);
-            items.add(new ResearchItem(n.path("skill").asText("General"), q, n.path("whyTrending").asText(""), title, url));
-            used.putIfAbsent(norm(url), new Source(title, url));
+            Source grounded = null;
+            if (real.contains(norm(url))) {
+                grounded = new Source(title.isBlank() ? url : title, url);
+            } else if (!title.isBlank()) {
+                // Some providers (e.g. Gemini groundings) don't expose the original page URL directly;
+                // fall back to a page from the search results with the exact same title.
+                grounded = byTitle.get(normTitle(title));
+            }
+            if (grounded == null) continue;
+            items.add(new ResearchItem(n.path("skill").asText("General"), q, n.path("whyTrending").asText(""),
+                    grounded.title(), grounded.url()));
+            used.putIfAbsent(norm(grounded.url()), grounded);
         }
-        log.info("Research: {} verified questions from {} sources (stack: {})", items.size(), used.size(), stack);
+        log.info("Research: {} verified questions from {} sources ({} provider sources, stack: {})",
+                items.size(), used.size(), res.sources().size(), stack);
+        if (items.isEmpty()) {
+            log.warn("Research produced no verified questions; provider returned {} source(s): {}",
+                    res.sources().size(), res.sources().stream().map(Source::url).limit(5).toList());
+        }
         return new Result(items, new ArrayList<>(used.values()));
     }
 
     static String norm(String u) {
-        String x = u == null ? "" : u.trim().toLowerCase();
+        String x = u == null ? "" : u.trim().toLowerCase(Locale.ROOT);
+        int scheme = x.indexOf("://");
+        if (scheme >= 0) x = x.substring(scheme + 3);
+        int q = x.indexOf('?');
         int h = x.indexOf('#');
-        if (h > 0) x = x.substring(0, h);
+        int cut = q < 0 ? h : (h < 0 ? q : Math.min(q, h));
+        if (cut >= 0) x = x.substring(0, cut);
+        if (x.startsWith("www.")) x = x.substring(4);
         while (x.endsWith("/")) x = x.substring(0, x.length() - 1);
         return x;
+    }
+
+    static String normTitle(String t) {
+        return t == null ? "" : t.trim().toLowerCase(Locale.ROOT).replaceAll("\\s+", " ");
     }
 }
