@@ -19,13 +19,14 @@ public class AiProviderRouter {
                 .filter(candidate -> candidate.id().equals(selected))
                 .findFirst()
                 .orElseThrow(() -> new IllegalArgumentException("Unsupported AI_PROVIDER '" + providerId
-                        + "'. Supported providers: anthropic, gemini."));
+                        + "'. Supported providers: anthropic, gemini, openrouter."));
     }
 
     private static String normalize(String providerId) {
         return switch (providerId == null ? "" : providerId.trim().toLowerCase(Locale.ROOT)) {
             case "anthropic", "claude" -> "anthropic";
             case "gemini", "google" -> "gemini";
+            case "openrouter", "open-router" -> "openrouter";
             default -> providerId == null ? "" : providerId.trim().toLowerCase(Locale.ROOT);
         };
     }

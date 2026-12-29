@@ -5,7 +5,7 @@ Nothing is stored on disk; sessions live in memory and vanish on restart.
 
 ## Run
 ```bash
-export AI_PROVIDER=anthropic             # anthropic (Claude) or gemini (Google Gemini)
+export AI_PROVIDER=anthropic             # anthropic (Claude), gemini (Google Gemini) or openrouter (OpenRouter)
 export ANTHROPIC_API_KEY=sk-ant-...      # set the key for the selected provider
 mvn spring-boot:run                      # Java 17+, Maven 3.9+
 # open http://localhost:8080 in Chrome or Edge
@@ -30,17 +30,17 @@ mvn spring-boot:run                      # Java 17+, Maven 3.9+
 - `GET  /api/status` → `{aiEnabled, aiProvider}`
 
 ## AI providers and web research
-Choose `AI_PROVIDER=anthropic` (Claude, the default) or `AI_PROVIDER=gemini` (Google Gemini), and provide the matching `ANTHROPIC_API_KEY` or `GEMINI_API_KEY`.
-Model names are configurable with `ANTHROPIC_MODEL` or `GEMINI_MODEL`. Credentials stay on the server and are never sent to the browser.
-Both providers can perform grounded web research; Claude uses Anthropic's web search tool and Gemini uses Google Search grounding. Only source URLs
+Choose `AI_PROVIDER=anthropic` (Claude), `AI_PROVIDER=gemini` (Google Gemini, default) or `AI_PROVIDER=openrouter` (OpenRouter), and provide the matching `ANTHROPIC_API_KEY`, `GEMINI_API_KEY` or `OPENROUTER_API_KEY`.
+Model names are configurable with `ANTHROPIC_MODEL`, `GEMINI_MODEL` or `OPENROUTER_MODEL` (an OpenRouter model id such as `openai/gpt-4o-mini`). Credentials stay on the server and are never sent to the browser.
+All three providers can perform web research; Claude uses Anthropic's web search tool, Gemini uses Google Search grounding, and OpenRouter uses its `web` plugin (`url_citation` annotations). Only source URLs
 returned by the provider are kept in interview questions and reports. If search is unavailable, the interview continues without research.
 If the selected provider has no key configured, the app clearly indicates demo mode.
 Expect ~30-90 s of preparation; the UI shows live progress.
 
 ## Notes
 - Voice recognition needs Chrome/Edge and mic permission (localhost counts as secure). Typed answers work as a fallback.
-- Set `AI_PROVIDER` and the matching API key in the server environment rather than storing credentials in `application.properties`. In Windows PowerShell, set `$env:AI_PROVIDER = 'gemini'` and `$env:GEMINI_API_KEY = '...'` (or use `anthropic` with `ANTHROPIC_API_KEY`) before starting the app.
-- Config: `ANTHROPIC_MODEL` (default `claude-sonnet-5-5`) and `GEMINI_MODEL` (default `gemini-2.5-flash`).
+- Set `AI_PROVIDER` and the matching API key in the server environment rather than storing credentials in `application.properties`. In Windows PowerShell, set `$env:AI_PROVIDER = 'gemini'` and `$env:GEMINI_API_KEY = '...'` (or use `anthropic` with `ANTHROPIC_API_KEY`, or `openrouter` with `OPENROUTER_API_KEY`) before starting the app.
+- Config: `ANTHROPIC_MODEL` (default `claude-sonnet-5-5`), `GEMINI_MODEL` (default `gemini-3.5-flash-lite`) and `OPENROUTER_MODEL` (default `openai/gpt-4o-mini`).
 - Demo mode (no key) uses canned questions and a word-count score, only to exercise the flow.
 
 ## Deploy (free)
